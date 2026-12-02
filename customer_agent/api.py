@@ -72,7 +72,15 @@ def _detail(p: Persona) -> dict:
 @router.get("/api/customer-agent/health")
 def health():
     s = settings()
-    return {"ok": True, "personas": len(STORE.all()), "model": s["customer_model"], "effort": s["customer_effort"]}
+    active = SESSIONS.active()
+    return {"ok": True, "personas": len(STORE.all()), "model": s["customer_model"], "effort": s["customer_effort"],
+            "active_sessions": len(active), "replying_now": sum(1 for a in active if a["replying"])}
+
+
+@router.get("/api/sessions")
+def sessions(within_s: float = 900) -> dict:
+    """The calls in progress: one per A2A conversation, so several at once."""
+    return {"sessions": SESSIONS.active(within_s)}
 
 
 @router.get("/api/customers")

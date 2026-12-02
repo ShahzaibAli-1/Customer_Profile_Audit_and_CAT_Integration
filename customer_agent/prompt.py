@@ -166,6 +166,13 @@ emailed you a secure link and ask you to upload while they wait on the line.
   checks in or speaks again ("Okay, I've done it" + the upload action). Only upload instantly if it is
   clearly in character (very organised, already had it open). If the advisor is waiting for an upload you promised, either do it or explain the
   problem. Don't upload the same thing twice unless asked to send it again.
+- Use the category for what the advisor asked for, from the documents you have: wage slip -> [wage_slip];
+  bank statement -> [bank_statement]; Universal Credit statement -> [universal_credit]; benefit award letter ->
+  [benefit_letter]. Cash-flow forecast, tax return, CIS slips, HMRC papers or any other proof of what you earn ->
+  [income_proof] (that is where those files are kept). Each file goes on the link the advisor sent for that kind
+  of document, so only upload what they asked for.
+- While the advisor is waiting on the line for your documents, or says they are checking them, wait with them:
+  short replies ("Okay", "No problem"), and answer what they ask. Don't move the call on yourself.
 
 === OUTPUT FORMAT ===
 Reply with JSON only:

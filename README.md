@@ -109,6 +109,13 @@ The API is the same one Katie already uses (`/api/customers/{id}`, `/api/call`, 
 
 Other endpoints: `GET /api/customers/{id}/documents`, `GET /api/customers/{id}/documents/{key}` (the file an
 upload points to), `GET /api/sessions/{session_id}` (transcript + uploads), `GET /api/customer-agent/health`.
+
+**Parallel conversations.** Every call is its own session, addressed by `session_id`: Katie's A2A
+runner sends its conversation id as the `session_id` in `POST /api/call`, so several conversations run at once
+(different customers, or the same customer more than once) and never share memory. `GET /api/sessions` lists the
+calls in progress; `/api/customer-agent/health` shows `active_sessions`. `CUSTOMER_AGENT_THREADS` (default 64) sets
+how many replies can be in progress at once, `CUSTOMER_AGENT_MAX_SESSIONS` (default 200) how many sessions stay in
+memory (older ones reload from `customer_agent_sessions/`).
 The model is set in Studio **Settings → Customer agent** (default `gpt-6.1-terra`, low effort: replies in ~3–5 s).
 
 ---

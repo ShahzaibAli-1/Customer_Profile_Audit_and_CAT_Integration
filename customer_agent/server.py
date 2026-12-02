@@ -9,6 +9,10 @@ Then in C:\\AI_Call_Agent\\backend\\.env set  CUSTOMER_AGENT_URL=http://localhos
 from __future__ import annotations
 
 import argparse
+import os
+from contextlib import asynccontextmanager
+
+import anyio
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -16,8 +20,18 @@ from fastapi.middleware.cors import CORSMiddleware
 from .api import router
 
 
+WORKER_THREADS = int(os.getenv("CUSTOMER_AGENT_THREADS", "64") or 64)
+
+
 def create_app() -> FastAPI:
-    app = FastAPI(title="Realistic Customer Agent")
+    @asynccontextmanager
+    async def lifespan(_app):
+        # Each reply waits on the model in a worker thread; with many A2A
+        # conversations in parallel the default 40 can all be busy at once.
+        anyio.to_thread.current_default_thread_limiter().total_tokens = WORKER_THREADS
+        yield
+
+    app = FastAPI(title="Realistic Customer Agent", lifespan=lifespan)
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     app.include_router(router)
     return app

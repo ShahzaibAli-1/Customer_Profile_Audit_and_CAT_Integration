@@ -212,7 +212,10 @@ class Session:
                 continue
             entry = {"type": kind, "documents": cats, "at": _now()}
             if kind == "upload":
-                files = [{"key": d["key"], "category": d["category"], "file_name": d["file_name"], "mime": d["mime"],
+                # document_type: what CAT filed it as (payslip, self_employment_cashflow, credit_journal...),
+                # so the advisor's side can put each file on the right kind of upload link.
+                files = [{"key": d["key"], "category": d["category"], "document_type": d.get("document_type"),
+                          "file_name": d["file_name"], "mime": d["mime"],
                           "size": d["size"], "url": f"/api/customers/{persona.id}/documents/{d['key']}"}
                          for d in persona.documents if d["category"] in cats]
                 entry["files"] = files
@@ -227,10 +230,47 @@ class Session:
         return out
 
 
+# Sessions kept in memory; older ones are let go (they are on disk, and
+# reload from there if a turn arrives for them). Many A2A conversations run
+# in parallel, each with its own session, so this is bounded.
+MAX_SESSIONS_IN_MEMORY = int(os.getenv("CUSTOMER_AGENT_MAX_SESSIONS", "200") or 200)
+
+
 class SessionManager:
+    """Every call is its own Session, addressed by session_id, so several calls
+    run at once - with different customers or the same one - and never share
+    memory. The per-customer "default" session is only a pointer to that
+    customer's latest call, for callers that don't send a session_id."""
+
     def __init__(self):
         self._sessions: dict[str, Session] = {}
+        self._last_used: dict[str, float] = {}
         self._lock = threading.Lock()
+
+    def _touch(self, s: Session) -> None:
+        self._last_used[s.id] = time.monotonic()
+        if len(self._last_used) > MAX_SESSIONS_IN_MEMORY:
+            pointed = {v.id for k, v in self._sessions.items() if k.startswith("default_")}
+            for sid in sorted(self._last_used, key=self._last_used.get):
+                if len(self._last_used) <= MAX_SESSIONS_IN_MEMORY:
+                    break
+                s_old = self._sessions.get(sid)
+                if sid in pointed or (s_old and s_old.lock.locked()):
+                    continue        # a customer's latest call, or a reply in progress
+                self._sessions.pop(sid, None)
+                self._last_used.pop(sid, None)
+
+    def active(self, within_s: float = 900) -> list[dict]:
+        """Sessions used in the last `within_s` seconds, newest first."""
+        now = time.monotonic()
+        with self._lock:
+            rows = [(self._sessions.get(sid), now - t) for sid, t in self._last_used.items() if now - t <= within_s]
+        out = []
+        for s, age in sorted(((s, a) for s, a in rows if s), key=lambda r: r[1]):
+            out.append({"session_id": s.id, "persona_id": s.persona_id, "created_at": s.created_at,
+                        "turns": sum(1 for h in s.history if h["role"] == "customer"),
+                        "idle_s": round(age, 1), "replying": s.lock.locked()})
+        return out
 
     @staticmethod
     def default_id(persona: Persona) -> str:
@@ -243,6 +283,7 @@ class SessionManager:
                 s = Session(sid if session_id else f"{persona.id}_{uuid.uuid4().hex[:8]}", persona)
                 self._sessions[self.default_id(persona)] = s
                 self._sessions[s.id] = s
+                self._touch(s)
                 return s
             s = self._sessions.get(sid)
             if s is None:
@@ -255,6 +296,7 @@ class SessionManager:
                 if s is None:
                     s = Session(sid, persona)
                 self._sessions[sid] = s
+            self._touch(s)
             return s
 
     def find(self, session_id: str) -> Session | None:
@@ -271,10 +313,13 @@ class SessionManager:
         return None
 
     def drop(self, persona: Persona) -> None:
+        """Forgets which call is this customer's current one. A call addressed
+        by its own session_id (a parallel A2A run) is left alone."""
         with self._lock:
             s = self._sessions.pop(self.default_id(persona), None)
-            if s:
+            if s and s.id.startswith(f"{persona.id}_") and not s.lock.locked():
                 self._sessions.pop(s.id, None)
+                self._last_used.pop(s.id, None)
 
 
 SESSIONS = SessionManager()
