@@ -103,6 +103,28 @@ def find_links(obj, path="") -> list[tuple[str, str]]:
     return out
 
 
+def normalise_export(data: dict) -> dict:
+    """The newer CAT export (GET /api/applications/<id>/case-export/) groups everything by topic at
+    the top level: lists of field entries (personal_details, employment, housing, final_totals...)
+    and dicts (creditors, benefits, gambling...). Add the older layout the Studio reads -
+    `fields` (every field entry) and `sections` (every dict block) - leaving the original keys."""
+    if not isinstance(data, dict) or "fields" in data or "sections" in data:
+        return data
+    fields, sections = [], {}
+    for key, value in data.items():
+        if key.startswith("_"):
+            continue
+        if isinstance(value, list) and value and all(isinstance(v, dict) and "field_id" in v for v in value):
+            for f in value:
+                fields.append({**f, "section": f.get("section") or key,
+                               "label": f.get("label") or f.get("display_name") or f.get("field_id")})
+        elif isinstance(value, dict):
+            sections[key] = value
+    if not fields and not sections:
+        return data
+    return {**data, "fields": fields, "sections": sections}
+
+
 def customer_name(data: dict) -> str:
     for f in data.get("fields") or []:
         if isinstance(f, dict) and f.get("field_id") == "full_name" and f.get("value"):
@@ -172,6 +194,7 @@ def _write_csv(path: Path, rows: list, preferred: list[str] | None = None):
 
 
 def save_case(out_root: Path, case_ref: str, data: dict) -> dict:
+    data = normalise_export(data)
     name = customer_name(data)
     folder = customer_dir(out_root, case_ref, name)
     folder.mkdir(parents=True, exist_ok=True)

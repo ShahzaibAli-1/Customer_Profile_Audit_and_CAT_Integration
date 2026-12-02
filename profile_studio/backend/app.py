@@ -95,6 +95,85 @@ def models():
 
 
 # -------------------------------------------------------------------- browse
+def _cat_error(exc: Exception) -> HTTPException:
+    return HTTPException(502, f"CAT: {exc}")
+
+
+def _with_local(cases: list[dict]) -> list[dict]:
+    """Mark which CAT cases are already here (calls, CAT data, documents, profile)."""
+    local = {c["ref"]: c for c in store.list_local_cases()}
+    out = []
+    for c in cases:
+        loc = local.get(c["ref"]) or {}
+        out.append({**c, "local": {"calls": loc.get("calls", 0), "has_cat": bool(loc.get("has_cat")),
+                                   "has_docs": bool(loc.get("has_docs")), "doc_files": loc.get("doc_files", 0),
+                                   "profile": (loc.get("profile") or {}).get("status", "none")}})
+    return out
+
+
+@app.get("/api/cat/statuses")
+def cat_statuses():
+    return sources.cat_statuses()
+
+
+@app.get("/api/cat/cases")
+def cat_cases(status: str = "", start: str | None = None, end: str | None = None, page: int = 1,
+              limit: int | None = None):
+    """CAT's case list, newest first. With `limit`: the latest `limit` cases of this status in the
+    date range (going through as many pages as it takes). Without: one page (Previous / Next)."""
+    if not sources.cat_docs_configured():
+        raise HTTPException(400, "Set CAT_URL, CAT_USERNAME (or CAT_EMAIL) and CAT_PASSWORD in .env")
+    if status and status not in sources.docs_mod.STATUS_LABELS:
+        raise HTTPException(400, f"Unknown CAT status: {status}")
+    d_from = _date(start, date.min).isoformat() if start else ""
+    d_to = _date(end, date.max).isoformat() if end else ""
+    if d_from and d_to and d_from > d_to:
+        raise HTTPException(400, "'From' is after 'To'")
+    try:
+        if limit:
+            limit = max(1, min(int(limit), 500))
+            res = sources.cat_latest_cases(status, d_from, d_to, limit, max_pages=60)
+            return {**res, "cases": _with_local(res["cases"]), "mode": "latest", "limit": limit}
+        res = sources.cat_case_page(status, d_from, d_to, max(1, page))
+        return {**res, "cases": _with_local(res["cases"]), "mode": "page"}
+    except sources.docs_mod.CatDocumentsError as exc:
+        raise _cat_error(exc)
+
+
+class CatFetchRequest(BaseModel):
+    status: str = ""
+    start: str | None = None          # CAT case created from (YYYY-MM-DD)
+    end: str | None = None            # ... to
+    limit: int = Field(25, ge=1, le=500)
+    refs: list[str] = []              # the ticked cases; empty = the latest `limit`
+    rows: list[dict] = []             # their CAT list rows (application id, name, created date)
+    days_before: int = Field(14, ge=0, le=90)   # look for calls this many days before the case was created
+    include_cat: bool = True
+    include_documents: bool = True
+    include_audit: bool = True
+    build_profile: bool = False
+    refetch: bool = False
+    quality: str | None = None
+    anonymise: bool | None = None
+
+
+@app.post("/api/jobs/fetch-cat")
+def job_fetch_cat(req: CatFetchRequest):
+    if not sources.cat_docs_configured():
+        raise HTTPException(400, "Set CAT_URL, CAT_USERNAME (or CAT_EMAIL) and CAT_PASSWORD in .env")
+    if req.status and req.status not in sources.docs_mod.STATUS_LABELS:
+        raise HTTPException(400, f"Unknown CAT status: {req.status}")
+    if req.include_audit and not sources.audit_key_present():
+        raise HTTPException(400, "AUDIT_API_KEY is not set in .env")
+    if req.build_profile and not llm.key_present():
+        raise HTTPException(400, "OPENAI_API_KEY is not set in .env - untick 'Build profile' or add the key")
+    d_from = _date(req.start, date.min).isoformat() if req.start else ""
+    d_to = _date(req.end, date.max).isoformat() if req.end else ""
+    return jobs.start_fetch_cat(req.status, d_from, d_to, req.limit, req.refs, req.rows, req.days_before,
+                                req.include_cat, req.include_documents, req.include_audit, req.build_profile,
+                                req.refetch, req.quality, req.anonymise)
+
+
 @app.get("/api/audit/cases")
 def browse_audit(start: str | None = None, end: str | None = None, q: str = ""):
     """Customers with calls in the Audit tool for a date range (cached listing)."""

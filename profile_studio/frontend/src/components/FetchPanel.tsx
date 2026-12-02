@@ -1,7 +1,8 @@
-import { CheckCircle2, Download, Hash, ListChecks, RefreshCw, Search } from "lucide-react";
+import { CheckCircle2, Database, Download, Hash, ListChecks, RefreshCw, Search } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { api, daysAgo, fmtDate, fmtDuration, isoDay, Json, parseRefs } from "../api";
 import { go } from "../App";
+import CatCasesPanel from "./CatCasesPanel";
 import { Badge, Empty, ErrorBox, Spinner, StatusBadge } from "./ui";
 
 type Opts = { include_cat: boolean; include_documents: boolean; build_profile: boolean; refetch: boolean; quality: string; anonymise: boolean };
@@ -37,7 +38,7 @@ function Options({ opts, setOpts, openai }: { opts: Opts; setOpts: (o: Opts) => 
 }
 
 export default function FetchPanel({ health, onJobStarted }: { health: Json; onJobStarted: (j: Json) => void }) {
-  const [mode, setMode] = useState<"ids" | "browse">("ids");
+  const [mode, setMode] = useState<"ids" | "browse" | "cat">("ids");
   const [opts, setOpts] = useState<Opts>({ include_cat: true, include_documents: true, build_profile: true, refetch: false, quality: "auto", anonymise: false });
   const [settings, setSettings] = useState<Json>(null);
   const [text, setText] = useState("");
@@ -124,11 +125,17 @@ export default function FetchPanel({ health, onJobStarted }: { health: Json; onJ
         <button className={`tab ${mode === "browse" ? "tab-active" : ""}`} onClick={() => setMode("browse")}>
           <ListChecks className="h-4 w-4 inline mr-1" /> Browse Audit tool
         </button>
+        <button className={`tab ${mode === "cat" ? "tab-active" : ""}`} onClick={() => setMode("cat")}>
+          <Database className="h-4 w-4 inline mr-1" /> From CAT cases
+        </button>
       </div>
 
       <ErrorBox error={error} />
 
-      {mode === "ids" ? (
+      {mode === "cat" ? (
+        <CatCasesPanel opts={opts} busy={busy} setBusy={setBusy} auditKey={Boolean(health.audit_key)} onJobStarted={onJobStarted}
+          options={<Options opts={opts} setOpts={setOpts} openai={Boolean(health.openai_key)} />} />
+      ) : mode === "ids" ? (
         <div className="card p-5 mt-3 space-y-5">
           <div>
             <label className="label">Case numbers</label>

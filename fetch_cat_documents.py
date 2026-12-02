@@ -91,6 +91,49 @@ def _name_key(name: str) -> str:
     return " ".join(re.sub(r"[^a-z ]+", " ", str(name or "").lower()).split())
 
 
+# The CAT case list's statuses (key -> the label on its badge). CAT filters the list itself on
+# these; "Audit Review Pending" it ignores, so that one is filtered here, page by page.
+STATUS_LABELS = {
+    "approved": "Approved",
+    "drafter_ready": "Drafter ready",
+    "unresolved_ambiguities": "Open flags",
+    "audit_review": "Audit Review Pending",
+    "pending_manager_review": "Manager review",
+    "gtg_pending": "Good to go",
+    "rework": "Rework",
+    "draft": "Draft",
+    "incomplete": "Incomplete",
+    "rejected": "Rejected",
+}
+SERVER_FILTERED = {"approved", "drafter_ready", "unresolved_ambiguities", "pending_manager_review", "gtg_pending",
+                   "rework", "draft", "incomplete", "rejected"}
+
+
+def _in_range(created: str | None, date_from: str = "", date_to: str = "") -> bool:
+    day = str(created or "")[:10]
+    if not day:
+        return not (date_from or date_to)
+    return (not date_from or day >= date_from) and (not date_to or day <= date_to)
+
+
+def case_row(r: dict) -> dict:
+    """A case list row, trimmed to what the Studio shows."""
+    return {
+        "ref": clean_ref(str(r.get("client_reference") or "")),
+        "application_id": r.get("id"),
+        "name": r.get("client_name") or "",
+        "status": r.get("status") or "",
+        "status_label": STATUS_LABELS.get(r.get("status") or "", r.get("status") or ""),
+        "created_at": r.get("created_at"),
+        "updated_at": r.get("updated_at"),
+        "run_by": r.get("run_by"),
+        "assigned_to": r.get("assigned_to_name"),
+        "drafter": r.get("assigned_drafter_name"),
+        "open_flags": r.get("open_ambiguity_count"),
+        "joint": bool(r.get("is_joint")),
+    }
+
+
 def parse_gap(text: str | None, default: tuple[float, float]) -> tuple[float, float]:
     """'4' -> (4, 4); '3-5' -> (3, 5). Bad or empty values give the default."""
     nums = re.findall(r"\d+(?:\.\d+)?", str(text or ""))
@@ -112,7 +155,9 @@ class CatWebClient:
                  search_attempts: int = 3, sleep=time.sleep):
         if not (web_url and username and password):
             raise CatDocumentsError("CAT_URL, CAT_USERNAME and CAT_PASSWORD must be set in .env")
-        self.web_url = web_url.rstrip("/")
+        # Only the site address: CAT_URL may be a page in the app (e.g. http://host:2320/cases).
+        m = re.match(r"(https?://[^/]+)", web_url.strip())
+        self.web_url = m.group(1) if m else web_url.rstrip("/")
         self.username, self.password = username, password
         self.request_gap = max(0.0, request_gap)
         self.case_gap = case_gap
@@ -227,14 +272,70 @@ class CatWebClient:
         """Every row the 'Search by name or case reference' box returns for `term`."""
         rows: list[dict] = []
         for page in range(1, max_pages + 1):
+            # The case list's search box sends `q` with scope=all (every case, not just "my cases");
+            # older CAT versions read `search`. Both are sent.
             data = self._get_json("/api/applications/", f"CAT case search '{term}'",
-                                  params={"search": term, "page": page})
+                                  params={"q": term, "search": term, "scope": "all", "page": page})
             if isinstance(data, list):               # an unpaginated list
                 return rows + [r for r in data if isinstance(r, dict)]
             rows += [r for r in data.get("results") or [] if isinstance(r, dict)]
             if not (data.get("has_next") or data.get("next")):
                 break
         return rows
+
+    def list_page(self, status: str = "", date_from: str = "", date_to: str = "", page: int = 1) -> dict:
+        """One page of the case list (newest first), exactly like the CAT case list with its
+        status and date filters. Statuses CAT can't filter on are filtered here, so a page may
+        hold fewer rows than CAT's page size."""
+        params = {"scope": "all", "page": max(1, int(page))}
+        if status and status in SERVER_FILTERED:
+            params["status"] = status
+        if date_from:
+            params["created_after"] = date_from
+        if date_to:
+            params["created_before"] = date_to
+        data = self._get_json("/api/applications/", "CAT case list", params=params)
+        rows = [r for r in data.get("results") or [] if isinstance(r, dict)]
+        if status:
+            rows = [r for r in rows if str(r.get("status") or "") == status]
+        if date_from or date_to:
+            rows = [r for r in rows if _in_range(r.get("created_at"), date_from, date_to)]
+        return {"cases": [case_row(r) for r in rows], "page": data.get("page", page),
+                "total_pages": data.get("total_pages"), "total": data.get("total") if status in SERVER_FILTERED or not status else None,
+                "has_next": bool(data.get("has_next") or data.get("next")),
+                "has_previous": bool(data.get("has_previous") or data.get("previous"))}
+
+    def list_cases(self, status: str = "", date_from: str = "", date_to: str = "", limit: int = 25,
+                   max_pages: int = 100, log=None, cancelled=None) -> dict:
+        """The latest `limit` cases with this status in the date range, going through the
+        case list page by page (Next, Next, ...) until enough are found."""
+        found: list[dict] = []
+        seen: set[str] = set()
+        page, scanned, total, more = 1, 0, None, False
+        while page <= max_pages:
+            if cancelled and cancelled():
+                break
+            res = self.list_page(status, date_from, date_to, page)
+            scanned += 1
+            total = res["total"] if total is None else total
+            for row in res["cases"]:
+                if row["ref"] and row["ref"] not in seen:
+                    seen.add(row["ref"])
+                    found.append(row)
+            if log and (scanned == 1 or scanned % 5 == 0):
+                of = f" of {res['total_pages']}" if res.get("total_pages") else ""
+                what = STATUS_LABELS.get(status, status) if status else "case"
+                log(f"  CAT case list page {page}{of}: {len(found)} {what} case(s) so far")
+            if len(found) >= limit:
+                more = True
+                break
+            if not res["has_next"]:
+                break
+            page += 1
+        else:
+            more = True
+        return {"cases": found[:limit], "pages_scanned": scanned, "total": total, "more": more,
+                "stopped_at_page_limit": scanned >= max_pages and len(found) < limit}
 
     def find_case(self, ref: str, names: tuple[str, ...] | list[str] = (), log=None) -> dict | None:
         """Find the case the way you would in the browser: search the case number, then the
@@ -263,6 +364,11 @@ class CatWebClient:
 
     def case_detail(self, app_id: str) -> dict:
         return self._get_json(f"/api/applications/{app_id}/", f"Opening CAT case {app_id}")
+
+    def case_export(self, app_id: str) -> dict:
+        """The case's full export (what CAT's 'Case export' shows), with the signed-in session."""
+        return self._get_json(f"/api/applications/{app_id}/case-export/", f"CAT case export {app_id}",
+                              timeout=(10, 180))
 
     def document_list(self, app_id: str) -> list[dict]:
         """The Document vault list, for when the case detail comes back without `documents`."""
@@ -355,14 +461,19 @@ def known_names(ref: str, out_root: Path = DEFAULT_OUT) -> list[str]:
 
 
 def fetch_documents(client: CatWebClient, ref: str, out_root: Path = DEFAULT_OUT, refetch: bool = False,
-                    log=print, names: list[str] | None = None) -> dict:
+                    log=print, names: list[str] | None = None, known: dict | None = None) -> dict:
+    """`known` is a CAT case list row (application_id, name) when the case was picked from the
+    list, so it isn't searched for again."""
     ref = clean_ref(ref)
     out_root.mkdir(parents=True, exist_ok=True)
     manifest_path = out_root / "documents_manifest.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8")) if manifest_path.exists() else {}
 
     names = list(dict.fromkeys([*(names or []), *known_names(ref, out_root)]))
-    row = client.find_case(ref, names, log)
+    if known and known.get("application_id"):
+        row = {"id": known["application_id"], "client_name": known.get("name") or "", "client_reference": ref}
+    else:
+        row = client.find_case(ref, names, log)
     if not row:
         tried = ", ".join(f"'{t}'" for t in client.last_search["terms"])
         seen = client.last_search["seen"]

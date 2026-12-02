@@ -199,7 +199,7 @@ def cat_url() -> str:
     return os.getenv("CASE_EXPORT_URL", cat_mod.DEFAULT_URL)
 
 
-def fetch_cat_case(ref: str, log: Log = print, refetch: bool = False) -> dict:
+def fetch_cat_case(ref: str, log: Log = print, refetch: bool = False, known: dict | None = None) -> dict:
     ref = clean_ref(ref)
     CAT_DIR.mkdir(parents=True, exist_ok=True)
     manifest_path = CAT_DIR / "manifest.json"
@@ -207,10 +207,30 @@ def fetch_cat_case(ref: str, log: Log = print, refetch: bool = False) -> dict:
     if ref in manifest and not refetch:
         log(f"  CAT {ref}: already fetched")
         return {**manifest[ref], "status": "skipped"}
-    status, data, err = cat_mod.fetch_case(requests.Session(), cat_url(), ref)
+    data, problems = None, []
+    if cat_docs_configured():
+        # The CAT web app's own case export, with the signed-in session (the older export API
+        # below now wants an API key).
+        def _export(c):
+            app_id = (known or {}).get("application_id")
+            if not app_id:
+                row = c.find_case(ref, [n for n in [(known or {}).get("name")] if n], log)
+                if not row:
+                    raise docs_mod.CatDocumentsError("case not found in the CAT tool")
+                app_id = row["id"]
+            return c.case_export(app_id)
+        try:
+            data = _with_docs_client(_export)
+        except docs_mod.CatDocumentsError as exc:
+            problems.append(f"CAT web app: {exc}")
     if data is None:
-        log(f"  ✗ CAT {ref}: HTTP {status} {err}")
-        return {"status": "failed", "error": f"HTTP {status}: {err}"}
+        status, data, err = cat_mod.fetch_case(requests.Session(), cat_url(), ref)
+        if data is None:
+            problems.append(f"export API: HTTP {status} {err}".strip())
+    if data is None:
+        msg = "; ".join(problems)
+        log(f"  ✗ CAT {ref}: {msg}")
+        return {"status": "failed", "error": msg}
     entry = cat_mod.save_case(CAT_DIR, ref, data)
     manifest = read_json(manifest_path, {}) or {}
     manifest[ref] = entry
@@ -246,17 +266,41 @@ def cat_pause(log: Log = print, why: str = "", cancelled: Callable[[], bool] | N
         time.sleep(min(0.5, left))
 
 
-def fetch_cat_documents(ref: str, log: Log = print, refetch: bool = False, names: list[str] | None = None) -> dict:
-    """Sign in to the CAT web app and 'Download all' documents for the case."""
+def _with_docs_client(fn):
+    """Run fn(client) on the shared signed-in CAT web session (one user of it at a time)."""
     global _docs_client
     with _docs_lock:
         if _docs_client is None:
+            _env()
             _docs_client = docs_mod.client_from_env()
         try:
-            return docs_mod.fetch_documents(_docs_client, ref, CAT_DIR, refetch, log, names=names)
+            return fn(_docs_client)
         except docs_mod.CatDocumentsError:
             _docs_client = None          # drop the session so the next try signs in fresh
             raise
+
+
+def fetch_cat_documents(ref: str, log: Log = print, refetch: bool = False, names: list[str] | None = None,
+                        known: dict | None = None) -> dict:
+    """Sign in to the CAT web app and 'Download all' documents for the case."""
+    return _with_docs_client(
+        lambda c: docs_mod.fetch_documents(c, ref, CAT_DIR, refetch, log, names=names, known=known))
+
+
+def cat_statuses() -> list[dict]:
+    return [{"key": k, "label": v} for k, v in docs_mod.STATUS_LABELS.items()]
+
+
+def cat_case_page(status: str = "", date_from: str = "", date_to: str = "", page: int = 1) -> dict:
+    """One page of CAT's case list (its Previous / Next)."""
+    return _with_docs_client(lambda c: c.list_page(status, date_from, date_to, page))
+
+
+def cat_latest_cases(status: str = "", date_from: str = "", date_to: str = "", limit: int = 25,
+                     log: Log | None = None, cancelled: Callable[[], bool] | None = None,
+                     max_pages: int = 150) -> dict:
+    """The latest `limit` cases of this status in the date range, paging through CAT's list."""
+    return _with_docs_client(lambda c: c.list_cases(status, date_from, date_to, limit, max_pages, log, cancelled))
 
 
 def cat_reachable() -> bool:

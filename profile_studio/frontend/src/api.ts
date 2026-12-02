@@ -49,6 +49,13 @@ export const api = {
   browse: (start: string, end: string, q = "") =>
     req("GET", `/api/audit/cases?start=${start}&end=${end}&q=${encodeURIComponent(q)}`),
   fetchJob: (body: Json) => req("POST", "/api/jobs/fetch", body),
+  catStatuses: () => req("GET", "/api/cat/statuses"),
+  catCases: (p: { status?: string; start?: string; end?: string; page?: number; limit?: number }) => {
+    const q = new URLSearchParams();
+    Object.entries(p).forEach(([k, v]) => { if (v !== undefined && v !== "" && v !== null) q.set(k, String(v)); });
+    return req("GET", `/api/cat/cases?${q.toString()}`);
+  },
+  fetchCatJob: (body: Json) => req("POST", "/api/jobs/fetch-cat", body),
   profileJob: (body: Json) => req("POST", "/api/jobs/profile", body),
   jobs: () => req("GET", "/api/jobs"),
   job: (id: string) => req("GET", `/api/jobs/${id}`),
