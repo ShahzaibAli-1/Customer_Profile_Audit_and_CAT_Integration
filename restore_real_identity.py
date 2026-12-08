@@ -151,7 +151,8 @@ def restore(pdir: Path, dry: bool) -> str:
             for pat, new in pairs:
                 text = pat.sub(new, text)
             path.write_text(text, encoding="utf-8")
-    meta.update({"anonymised": False, "identity_restored_at": datetime.now(timezone.utc).isoformat(),
+    # The renamed id goes in meta too: the Studio and its export read the id from both.
+    meta.update({"persona_id": f"{slug(real['name'])}-{ref}", "anonymised": False, "identity_restored_at": datetime.now(timezone.utc).isoformat(),
                  "identity_restored_from": "cat_output case_export.json"})
     (pdir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     left = sum(1 for n in (*FILES_JSON, *FILES_TEXT) if (pdir / n).exists()

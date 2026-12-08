@@ -75,6 +75,30 @@ def _slug(s: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", (s or "").lower()).strip("-") or "customer"
 
 
+# The model sometimes writes a sentence into the name ("Beth Tout - that is the verified case
+# identity, an outlook address ...", "Abdulkadir Ibrahim on the phone, I also give my name as ...").
+# The persona id is built from the name, and the AI Call Agent uses that id as the call's case id,
+# so the name is cut to the person's name before anything is built from it.
+_NAME_STOP_RE = re.compile(r"[,.;:()\[\]/|]|\s[-–—]\s|"
+                           r"\b(?:that|who|which|on|and|but|is|was|aka|also|or|from|calls?|known|i|my)\b",
+                           re.IGNORECASE)
+
+
+def person_name(raw, fallback: str) -> str:
+    """At most four name words from the start of `raw`, else `fallback`."""
+    text = _as_text(raw)
+    stop = _NAME_STOP_RE.search(text)
+    if stop:
+        text = text[:stop.start()]
+    words = re.findall(r"[A-Za-z][A-Za-z'\-]*", text)[:4]
+    return " ".join(words) or fallback
+
+
+def persona_id(name: str, ref: str) -> str:
+    """'<name>-<case number>', short and safe ([a-z0-9-], at most 40 characters before the ref)."""
+    return f"{_slug(name)[:40].strip('-') or 'customer'}-{ref}"
+
+
 # ======================================================================= step 0
 ROLE_SYSTEM = "You identify speakers in UK debt-advice call transcripts. Answer with JSON only."
 
@@ -764,10 +788,12 @@ def build_profile(ref: str, settings: dict, log: Log, progress: Progress, anonym
         stage_beh = [s for s in persona_raw.get("stage_behaviour") or [] if isinstance(s, dict)]
         overall = persona_raw.get("overall") or {}
         profile["behavior_guide"] = compose_behavior_guide(profile.get("behavior_guide", ""), overall, stage_beh)
-        name = profile.get("name") or persona_raw.get("label") or f"Customer {ref}"
+        name = person_name(profile.get("name") or persona_raw.get("label"), f"Customer {ref}")
+        if profile.get("name"):
+            profile["name"] = name
         persona_row = {
-            "id": f"{_slug(name)}-{ref}",
-            "label": persona_raw.get("label") or name,
+            "id": persona_id(name, ref),
+            "label": person_name(persona_raw.get("label"), name),
             "segment": persona_raw.get("segment") or "",
             "risk": persona_raw.get("risk") or "",
             "stage": persona_raw.get("stage") or "",
